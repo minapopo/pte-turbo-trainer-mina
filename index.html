@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PTE Turbo Trainer</title>
+    <meta name="description" content="Daily PTE practice planner with timers & progress tracking" />
+    <!-- Tailwind CSS via CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React 18 + ReactDOM (production UMD) -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- Babel (to run JSX directly in the browser) -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <style>
+      html, body { height: 100%; }
+      body { background: #f8fafc; }
+      @media (prefers-color-scheme: dark) { body { background: #0a0a0a; } }
+    </style>
+  </head>
+  <body class="min-h-screen">
+    <div id="root"></div>
+
+    <script type="text/babel">
+      const { useEffect, useMemo, useRef, useState } = React;
+
+      // ---------- Utilities ----------
+      const todayKey = (d = new Date()) => {
+        const yyyy = d.getFullYear();
+        const mm = String(d.getMonth() + 1).padStart(2, "0");
+        const dd = String(d.getDate()).padStart(2, "0");
+        return `${yyyy}-${mm}-${dd}`;
+      };
+
+      const DEFAULT_PLAN = {
+        Speaking: [
+          { id: "ra", label: "Read Aloud – 10 sentences", targetMin: 15, tip: "Be clear & steady. Don’t over‑pause." },
+          { id: "rs", label: "Repeat Sentence – 15 prompts", targetMin: 15, tip: "Listen fully, then speak in chunks." },
+          { id: "di", label: "Describe Image – 5 images", targetMin: 15, tip: "Template: intro → 3 key points → trend/summary." },
+          { id: "rl", label: "Retell Lecture – 3 clips", targetMin: 15, tip: "Note 5 keywords, speak in full sentences." },
+        ],
+        Writing: [
+          { id: "swt", label: "Summarize Written Text – 1 passage", targetMin: 15, tip: "ONE sentence, ~35–45 words." },
+          { id: "essay", label: "Essay – 1 topic (every other day)", targetMin: 35, tip: "Intro → 2 body paragraphs → counter → conclusion." },
+        ],
+        Reading: [
+          { id: "rw_fib", label: "R&W Fill in the Blanks – 2–3 passages", targetMin: 20, tip: "Collocations + grammar signals." },
+          { id: "reorder", label: "Reorder Paragraphs – 2 items", targetMin: 10, tip: "Find topic sentence; track pronoun/connector refs." },
+          { id: "r_fib", label: "Reading FIB – 2 passages", targetMin: 15, tip: "Watch verb/preposition patterns." },
+        ],
+        Listening: [
+          { id: "sst", label: "Summarize Spoken Text – 1 clip", targetMin: 15, tip: "40–70 words; thesis + 2–3 key points." },
+          { id: "l_fib", label: "Listening FIB – 2 items", targetMin: 10, tip: "Spelling & numbers matter." },
+          { id: "hcs", label: "Highlight Correct Summary / Missing Word – 2", targetMin: 10, tip: "Follow signpost words and transitions." },
+        ],
+      };
+
+      const RESOURCES = [
+        { name: "Apeuni (Practice)", href: "https://www.apeuni.com/" },
+        { name: "PTE Tools (Simulator)", href: "https://ptetools.ai/" },
+        { name: "BBC Learning English", href: "https://www.bbc.co.uk/learningenglish/" },
+        { name: "TED Talks", href: "https://www.ted.com/talks" },
+      ];
+
+      // ---------- Timer Hook ----------
+      function useTimer(initialSeconds = 0) {
+        const [seconds, setSeconds] = useState(initialSeconds);
+        const [running, setRunning] = useState(false);
+        const raf = useRef(null);
+        const last = useRef(null);
+
+        const tick = (t) => {
+          if (!last.current) last.current = t;
+          const diff = (t - last.current) / 1000;
+          last.current = t;
+          setSeconds((s) => s + diff);
+          raf.current = requestAnimationFrame(tick);
+        };
+
+        const start = () => {
+          if (!running) {
+            setRunning(true);
+            last.current = null;
+            raf.current = requestAnimationFrame(tick);
+          }
+        };
+        const pause = () => {
+          if (raf.current) cancelAnimationFrame(raf.current);
+          raf.current = null;
+          setRunning(false);
+        };
+        const reset = () => {
+          pause();
+          setSeconds(0);
+        };
+
+        useEffect(() => () => raf.current && cancelAnimationFrame(raf.current), []);
+
+        return { seconds, running, start, pause, reset };
+      }
+
+      const fmt = (s) => {
+        const total = Math.floor(s);
+        const mm = String(Math.floor(total / 60)).padStart(2, "0");
+        const ss = String(total % 60).padStart(2, "0");
+        return `${mm}:${ss}`;
+      };
+
+      // ---------- Storage ----------
+      const loadDay = (key) => {
+        try {
+          const raw = localStorage.getItem("pte-trainer:" + key);
+          return raw ? JSON.parse(raw) : null;
+        } catch {
+          return null;
+        }
+      };
+      const saveDay = (key, data) => {
+        try {
+          localStorage.setItem("pte-trainer:" + key, JSON.stringify(data));
+        } catch {}
+      };
+
+      function SectionCard({ title, tasks, state, onToggle, onNote }) {
+        const done = Object.values(state?.checks || {}).filter(Boolean).length;
+        const total = tasks.length;
+        const progress = total ? Math.round((done / total) * 100) : 0;
+
+        return (
+          <div className="bg-white/70 dark:bg-neutral-900/70 backdrop-blur rounded-2xl shadow p-4 md:p-6 border border-neutral-200 dark:border-neutral-800">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-lg md:text-xl font-semibold">{title}</h3>
+              <div className="text-sm opacity-80">{done}/{total} • {progress}%</div>
+            </div>
+            <div className="w-full h-2 bg-neutral-200 dark:bg-neutral-800 rounded-full overflow-hidden mb-4">
+              <div className="h-full bg-gradient-to-r from-blue-500 to-cyan-400" style={{ width: `${progress}%` }} />
+            </div>
+            <ul className="space-y-3">
+              {tasks.map((t) => (
+                <TaskRow key={t.id} task={t} checked={!!state?.checks?.[t.id]} onToggle={(v) => onToggle(t.id, v)} />
+              ))}
+            </ul>
+            <div className="mt-4">
+              <label className="text-sm font-medium">{title} notes</label>
+              <textarea
+                className="mt-1 w-full min-h-[84px] rounded-xl border border-neutral-300 dark:border-neutral-700 bg-white/60 dark:bg-neutral-900/60 p-3 focus:outline-none focus:ring-2 focus:ring-blue-400"
+                placeholder="Write quick takeaways, new words, or mistakes to fix."
+                value={state?.notes || ""}
+                onChange={(e) => onNote(e.target.value)}
+              />
+            </div>
+          </div>
+        );
+      }
+
+      function TaskRow({ task, checked, onToggle }) {
+        const { seconds, running, start, pause, reset } = useTimer(0);
+        const overTarget = seconds / 60 >= task.targetMin;
+
+        return (
+          <li className="flex items-start gap-3">
+            <button
+              onClick={() => onToggle(!checked)}
+              className={`mt-1 w-5 h-5 flex items-center justify-center rounded border ${
+                checked
+                  ? "bg-emerald-500 text-white border-emerald-600"
+                  : "border-neutral-400"
+              }`}
+              title={checked ? "Completed" : "Mark completed"}
+            >
+              {checked ? "✓" : ""}
+            </button>
+            <div className="flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="font-medium">{task.label}</div>
+                <span className="text-xs px-2 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700">Target: {task.targetMin}m</span>
+                <span className={`text-xs px-2 py-0.5 rounded-full border ${overTarget ? "bg-emerald-50 border-emerald-300 text-emerald-700" : "bg-amber-50 border-amber-300 text-amber-700"}`}>
+                  {fmt(seconds)}
+                </span>
+              </div>
+              <div className="text-sm opacity-80 mt-1">💡 {task.tip}</div>
+              <div className="mt-2 flex items-center gap-2">
+                {!running ? (
+                  <button onClick={start} className="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-sm shadow hover:bg-blue-700">Start</button>
+                ) : (
+                  <button onClick={pause} className="px-3 py-1.5 rounded-xl bg-neutral-800 text-white text-sm shadow hover:bg-black">Pause</button>
+                )}
+                <button onClick={reset} className="px-3 py-1.5 rounded-xl bg-neutral-200 dark:bg-neutral-800 text-sm hover:bg-neutral-300 dark:hover:bg-neutral-700">Reset</button>
+                {overTarget && <span className="text-xs text-emerald-700">🎯 Target reached</span>}
+              </div>
+            </div>
+          </li>
+        );
+      }
+
+      function ScoreCard({ dayState, setDayState }) {
+        const [speaking, setSpeaking] = useState(dayState.mock?.speaking ?? "");
+        const [writing, setWriting] = useState(dayState.mock?.writing ?? "");
+        const [reading, setReading] = useState(dayState.mock?.reading ?? "");
+        const [listening, setListening] = useState(dayState.mock?.listening ?? "");
+
+        useEffect(() => {
+          setDayState((s) => ({
+            ...s,
+            mock: { speaking, writing, reading, listening },
+          }));
+        }, [speaking, writing, reading, listening]);
+
+        const avg = useMemo(() => {
+          const nums = [speaking, writing, reading, listening]
+            .map((v) => Number(v))
+            .filter((v) => !Number.isNaN(v));
+          if (!nums.length) return null;
+          return Math.round(nums.reduce((a, b) => a + b, 0) / nums.length);
+        }, [speaking, writing, reading, listening]);
+
+        return (
+          <div className="bg-white/70 dark:bg-neutral-900/70 backdrop-blur rounded-2xl shadow p-4 md:p-6 border border-neutral-200 dark:border-neutral-800">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-lg md:text-xl font-semibold">Mock scores (optional)</h3>
+              {avg !== null && (
+                <span className="text-sm px-2 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700">Average: {avg}</span>
+              )}
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              {[
+                { label: "Speaking", value: speaking, set: setSpeaking },
+                { label: "Writing", value: writing, set: setWriting },
+                { label: "Reading", value: reading, set: setReading },
+                { label: "Listening", value: listening, set: setListening },
+              ].map((f) => (
+                <div key={f.label} className="flex flex-col">
+                  <label className="text-sm opacity-80 mb-1">{f.label}</label>
+                  <input
+                    type="number"
+                    placeholder="0–90"
+                    className="rounded-xl border border-neutral-300 dark:border-neutral-700 bg-white/60 dark:bg-neutral-900/60 p-2"
+                    value={f.value}
+                    onChange={(e) => f.set(e.target.value)}
+                  />
+                </div>
+              ))}
+            </div>
+            <p className="text-sm opacity-80 mt-3">Track your weekly progress by logging any mock test scores.</p>
+          </div>
+        );
+      }
+
+      function App() {
+        const [date, setDate] = useState(todayKey());
+
+        const [dayState, setDayState] = useState(() =>
+          loadDay(todayKey()) || {
+            checks: {},
+            notes: { Speaking: "", Writing: "", Reading: "", Listening: "" },
+            mock: {},
+          }
+        );
+
+        useEffect(() => {
+          const stored = loadDay(date) || {
+            checks: {},
+            notes: { Speaking: "", Writing: "", Reading: "", Listening: "" },
+            mock: {},
+          };
+          setDayState(stored);
+        }, [date]);
+
+        useEffect(() => {
+          saveDay(date, dayState);
+        }, [date, dayState]);
+
+        const totalTasks = Object.values(DEFAULT_PLAN).reduce((acc, list) => acc + list.length, 0);
+        const doneTasks = Object.keys(dayState.checks || {}).filter((k) => dayState.checks[k]).length;
+        const dayProgress = Math.round((doneTasks / totalTasks) * 100);
+
+        const toggleTask = (id, val) => setDayState((s) => ({ ...s, checks: { ...s.checks, [id]: val } }));
+        const setSectionNote = (section, text) => setDayState((s) => ({ ...s, notes: { ...s.notes, [section]: text } }));
+
+        const changeDay = (delta) => {
+          const d = new Date(date);
+          d.setDate(d.getDate() + delta);
+          setDate(todayKey(d));
+        };
+
+        const [streak, setStreak] = useState(0);
+        useEffect(() => {
+          let count = 0;
+          let d = new Date();
+          while (count < 365) {
+            const key = todayKey(d);
+            const s = loadDay(key);
+            const progress = s ? Object.values(s.checks || {}).some(Boolean) : false;
+            if (progress) {
+              count++;
+              d.setDate(d.getDate() - 1);
+            } else break;
+          }
+          setStreak(count);
+        }, [date, dayState]);
+
+        return (
+          <div className="min-h-screen bg-gradient-to-b from-sky-50 via-white to-white dark:from-neutral-950 dark:via-neutral-950 dark:to-neutral-900 text-neutral-900 dark:text-neutral-100">
+            <header className="sticky top-0 z-10 backdrop-blur bg-white/60 dark:bg-neutral-950/60 border-b border-neutral-200 dark:border-neutral-800">
+              <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-blue-600 to-cyan-400 shadow" />
+                  <div>
+                    <h1 className="text-xl md:text-2xl font-bold">PTE Turbo Trainer</h1>
+                    <p className="text-xs opacity-70 -mt-0.5">Daily plan • Timers • Progress</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button onClick={() => changeDay(-1)} className="px-3 py-1.5 rounded-xl bg-neutral-200 dark:bg-neutral-800 hover:bg-neutral-300 dark:hover:bg-neutral-700">Prev</button>
+                  <input
+                    type="date"
+                    className="px-3 py-1.5 rounded-xl border border-neutral-300 dark:border-neutral-700 bg-white/70 dark:bg-neutral-900/70"
+                    value={date}
+                    onChange={(e) => setDate(e.target.value)}
+                  />
+                  <button onClick={() => setDate(todayKey())} className="px-3 py-1.5 rounded-xl bg-blue-600 text-white shadow hover:bg-blue-700">Today</button>
+                  <button onClick={() => changeDay(1)} className="px-3 py-1.5 rounded-xl bg-neutral-200 dark:bg-neutral-800 hover:bg-neutral-300 dark:hover:bg-neutral-700">Next</button>
+                </div>
+              </div>
+            </header>
+
+            <main className="max-w-5xl mx-auto px-4 py-6 md:py-8">
+              <div className="mb-6 grid grid-cols-2 md:grid-cols-4 gap-3">
+                <Stat label="Today’s Progress" value={`${dayProgress}%`} sub={`${doneTasks}/${totalTasks} tasks`} />
+                <Stat label="Streak" value={`${streak}🔥`} sub="consecutive days" />
+                <Stat label="Suggested Time" value="3–4h" sub="per day" />
+                <Stat label="January Goal" value="Superior" sub="PTE" />
+              </div>
+
+              <div className="grid gap-4 md:gap-6">
+                {Object.entries(DEFAULT_PLAN).map(([section, tasks]) => (
+                  <SectionCard
+                    key={section}
+                    title={section}
+                    tasks={tasks}
+                    state={{
+                      checks: Object.fromEntries(tasks.map((t) => [t.id, !!dayState.checks?.[t.id]])),
+                      notes: dayState.notes?.[section] ? dayState.notes[section] : "",
+                    }}
+                    onToggle={(id, v) => toggleTask(id, v)}
+                    onNote={(text) => setSectionNote(section, text)}
+                  />
+                ))}
+
+                <ScoreCard dayState={dayState} setDayState={setDayState} />
+
+                <div className="bg-white/70 dark:bg-neutral-900/70 backdrop-blur rounded-2xl shadow p-4 md:p-6 border border-neutral-200 dark:border-neutral-800">
+                  <h3 className="text-lg md:text-xl font-semibold mb-3">Quick practice links</h3>
+                  <div className="grid gap-2 md:grid-cols-2">
+                    {RESOURCES.map((r) => (
+                      <a key={r.href} href={r.href} target="_blank" rel="noreferrer" className="group flex items-center justify-between p-3 rounded-xl border border-neutral-200 dark:border-neutral-800 hover:border-blue-400 hover:bg-blue-50/50 dark:hover:bg-neutral-800/50">
+                        <span className="font-medium">{r.name}</span>
+                        <span className="text-xs opacity-70 group-hover:opacity-100">Open ↗</span>
+                      </a>
+                    ))}
+                  </div>
+                  <p className="text-sm opacity-75 mt-3">Tip: keep this app open for timers & notes while you practice in another tab.</p>
+                </div>
+
+                <div className="bg-white/70 dark:bg-neutral-900/70 backdrop-blur rounded-2xl shadow p-4 md:p-6 border border-neutral-200 dark:border-neutral-800">
+                  <h3 className="text-lg md:text-xl font-semibold mb-2">Backup / Restore</h3>
+                  <p className="text-sm opacity-80 mb-3">Export your data as JSON and import it on another device/browser.</p>
+                  <BackupControls />
+                </div>
+              </div>
+            </main>
+
+            <footer className="max-w-5xl mx-auto px-4 py-8 text-center text-sm opacity-70">
+              Built for focused PTE training – v0.1. What should we add next?
+            </footer>
+          </div>
+        );
+      }
+
+      function Stat({ label, value, sub }) {
+        return (
+          <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white/70 dark:bg-neutral-900/70 p-4 shadow">
+            <div className="text-xs opacity-70 mb-1">{label}</div>
+            <div className="text-2xl font-bold">{value}</div>
+            <div className="text-xs opacity-70 mt-1">{sub}</div>
+          </div>
+        );
+      }
+
+      function BackupControls() {
+        const [exported, setExported] = useState("");
+        const [importText, setImportText] = useState("");
+
+        const doExport = () => {
+          const all = {};
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith("pte-trainer:")) {
+              all[k] = localStorage.getItem(k);
+            }
+          }
+          const text = JSON.stringify(all, null, 2);
+          setExported(text);
+        };
+
+        const doImport = () => {
+          try {
+            const obj = JSON.parse(importText);
+            Object.entries(obj).forEach(([k, v]) => {
+              if (typeof v === "string" && k.startsWith("pte-trainer:")) {
+                localStorage.setItem(k, v);
+              }
+            });
+            alert("Imported successfully. Reload if needed.");
+          } catch (e) {
+            alert("Invalid JSON");
+          }
+        };
+
+        const clearAll = () => {
+          if (confirm("Clear all training data?")) {
+            const keys = [];
+            for (let i = 0; i < localStorage.length; i++) {
+              const k = localStorage.key(i);
+              if (k && k.startsWith("pte-trainer:")) keys.push(k);
+            }
+            keys.forEach((k) => localStorage.removeItem(k));
+            alert("Cleared.");
+          }
+        };
+
+        return (
+          <div className="grid md:grid-cols-2 gap-4">
+            <div>
+              <button onClick={doExport} className="px-3 py-1.5 rounded-xl bg-blue-600 text-white shadow hover:bg-blue-700">Export</button>
+              <textarea className="mt-2 w-full min-h-[160px] rounded-xl border border-neutral-300 dark:border-neutral-700 bg-white/60 dark:bg-neutral-900/60 p-3" value={exported} onChange={(e) => setExported(e.target.value)} placeholder="JSON will appear here after export" />
+            </div>
+            <div>
+              <textarea className="w-full min-h-[132px] rounded-xl border border-neutral-300 dark:border-neutral-700 bg-white/60 dark:bg-neutral-900/60 p-3" value={importText} onChange={(e) => setImportText(e.target.value)} placeholder="Paste exported JSON here" />
+              <div className="mt-2 flex gap-2">
+                <button onClick={doImport} className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white shadow hover:bg-emerald-700">Import</button>
+                <button onClick={clearAll} className="px-3 py-1.5 rounded-xl bg-neutral-200 dark:bg-neutral-800 hover:bg-neutral-300 dark:hover:bg-neutral-700">Clear all</button>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      const root = ReactDOM.createRoot(document.getElementById("root"));
+      root.render(<App />);
+    </script>
+  </body>
+</html>
